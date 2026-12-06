@@ -3,22 +3,18 @@ package ua.waduplicator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.os.Bundle;
-import android.content.Intent;
-import android.content.ClipboardManager;
-import android.content.ClipData;
-import android.content.Context;
-import android.content.SharedPreferences;
+import android.content.*;
 import android.graphics.Color;
 import android.widget.*;
-import android.view.View;
-import android.text.TextWatcher;
-import android.text.Editable;
+import android.text.*;
+import org.json.*;
 
 public class MainActivity extends Activity {
 
     private EditText message;
     private LinearLayout layout;
     private SharedPreferences prefs;
+    private JSONArray groups;
     private boolean dark;
 
     private int dp(int n) {
@@ -34,43 +30,54 @@ public class MainActivity extends Activity {
             "settings", MODE_PRIVATE);
 
         dark = prefs.getBoolean("dark", true);
+
+        try {
+            groups = new JSONArray(
+                prefs.getString("groups", "[]"));
+        } catch (Exception e) {
+            groups = new JSONArray();
+        }
+
         buildScreen();
+    }
+
+    private void saveGroups() {
+        prefs.edit().putString(
+            "groups", groups.toString()).apply();
     }
 
     private void buildScreen() {
 
+        int bg = dark ? 0xff121a1e : 0xfff5f8f6;
+        int fg = dark ? Color.WHITE : Color.BLACK;
+
         ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(bg);
 
         layout = new LinearLayout(this);
         layout.setOrientation(1);
         layout.setPadding(dp(20), dp(48),
-            dp(20), dp(24));
-
-        layout.setBackgroundColor(
-            dark ? Color.rgb(18, 26, 30)
-                 : Color.rgb(245, 248, 246));
+            dp(20), dp(32));
+        layout.setBackgroundColor(bg);
 
         scroll.addView(layout);
 
-        TextView title = new TextView(this);
-        title.setText("WA Duplicator");
-        title.setTextSize(28);
-        title.setTextColor(Color.rgb(37, 211, 102));
-        layout.addView(title);
+        getWindow().setNavigationBarColor(bg);
+        getWindow().setStatusBarColor(bg);
 
-        TextView version = new TextView(this);
-        version.setText("Version 2.0");
-        version.setTextColor(Color.GRAY);
-        layout.addView(version);
+        TextView title = new TextView(this);
+        title.setText("WA Duplicator 2.1");
+        title.setTextSize(26);
+        title.setTextColor(0xff25d366);
+        layout.addView(title);
 
         message = new EditText(this);
         message.setHint("Введите сообщение...");
-        message.setMinLines(6);
+        message.setMinLines(4);
         message.setGravity(48);
-        message.setTextColor(
-            dark ? Color.WHITE : Color.BLACK);
+        message.setTextColor(fg);
         message.setHintTextColor(Color.GRAY);
-
         message.setText(
             prefs.getString("draft", ""));
 
@@ -78,21 +85,106 @@ public class MainActivity extends Activity {
 
         message.addTextChangedListener(
             new TextWatcher() {
+                public void beforeTextChanged(
+                    CharSequence s, int a,
+                    int c, int f) {}
 
-            public void beforeTextChanged(
-                CharSequence s, int start,
-                int count, int after) {}
+                public void onTextChanged(
+                    CharSequence s, int a,
+                    int b, int c) {
+                    prefs.edit().putString(
+                        "draft", s.toString()).apply();
+                }
 
-            public void onTextChanged(
-                CharSequence s, int start,
-                int before, int count) {
+                public void afterTextChanged(
+                    Editable e) {}
+            });
 
-                prefs.edit().putString(
-                    "draft", s.toString()).apply();
-            }
+        TextView heading = new TextView(this);
+        heading.setText("Сохранённые группы");
+        heading.setTextSize(20);
+        heading.setTextColor(fg);
+        layout.addView(heading);
 
-            public void afterTextChanged(
-                Editable e) {}
+        for (int i = 0; i < groups.length(); i++) {
+
+            final int index = i;
+            JSONObject group = groups.optJSONObject(i);
+
+            if (group == null) continue;
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(0);
+
+            CheckBox check = new CheckBox(this);
+            check.setText(group.optString("name"));
+            check.setTextColor(fg);
+            check.setChecked(
+                group.optBoolean("checked"));
+
+            check.setButtonTintList(
+                android.content.res.ColorStateList
+                    .valueOf(0xff25d366));
+
+            row.addView(check,
+                new LinearLayout.LayoutParams(
+                    0, dp(48), 1));
+
+            check.setOnCheckedChangeListener(
+                (button, checked) -> {
+                    try {
+                        group.put("checked", checked);
+                        saveGroups();
+                    } catch (Exception e) {}
+                });
+
+            Button delete = new Button(this);
+            delete.setText("×");
+
+            row.addView(delete,
+                new LinearLayout.LayoutParams(
+                    dp(48), dp(48)));
+
+            delete.setOnClickListener(v -> {
+                groups.remove(index);
+                saveGroups();
+                buildScreen();
+            });
+
+            layout.addView(row);
+        }
+
+        addButton("+ Добавить группу", () -> {
+
+            EditText input = new EditText(this);
+            input.setHint("Название группы");
+
+            new AlertDialog.Builder(this)
+                .setTitle("Новая группа")
+                .setView(input)
+                .setPositiveButton("Добавить",
+                    (dialog, which) -> {
+
+                        String name = input.getText()
+                            .toString().trim();
+
+                        if (name.isEmpty()) return;
+
+                        try {
+                            JSONObject group =
+                                new JSONObject();
+
+                            group.put("name", name);
+                            group.put("checked", true);
+
+                            groups.put(group);
+                            saveGroups();
+                            buildScreen();
+
+                        } catch (Exception e) {}
+                    })
+                .setNegativeButton("Отмена", null)
+                .show();
         });
 
         addButton("Отправить в WhatsApp", () -> {
@@ -135,9 +227,8 @@ public class MainActivity extends Activity {
             toast("Текст скопирован");
         });
 
-        addButton("Очистить текст", () -> {
-            message.setText("");
-        });
+        addButton("Очистить текст", () ->
+            message.setText(""));
 
         addButton("Сменить тему", () -> {
 
@@ -149,19 +240,6 @@ public class MainActivity extends Activity {
             buildScreen();
         });
 
-        addButton("О приложении", () -> {
-
-            new AlertDialog.Builder(this)
-                .setTitle("WA Duplicator 2.0")
-                .setMessage(
-                    "Локальный помощник WhatsApp.\n\n"
-                    + "Ручной выбор получателей.\n"
-                    + "Автосохранение черновика.\n"
-                    + "Без доступа к переписке.")
-                .setPositiveButton("OK", null)
-                .show();
-        });
-
         setContentView(scroll);
     }
 
@@ -169,7 +247,6 @@ public class MainActivity extends Activity {
         String text, Runnable action) {
 
         Button button = new Button(this);
-
         button.setText(text);
         button.setAllCaps(false);
         button.setTextSize(16);
@@ -177,14 +254,13 @@ public class MainActivity extends Activity {
 
         button.setBackgroundTintList(
             android.content.res.ColorStateList
-                .valueOf(Color.rgb(18, 140, 126)));
+                .valueOf(0xff128c7e));
 
         LinearLayout.LayoutParams lp =
             new LinearLayout.LayoutParams(
-                -1, dp(54));
+                -1, dp(50));
 
-        lp.setMargins(0, dp(8), 0, dp(4));
-
+        lp.setMargins(0, dp(5), 0, dp(3));
         layout.addView(button, lp);
 
         button.setOnClickListener(
