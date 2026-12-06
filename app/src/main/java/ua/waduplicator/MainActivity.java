@@ -3,10 +3,15 @@ package ua.waduplicator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.os.Bundle;
-import android.content.*;
+import android.content.Intent;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.ClipboardManager;
+import android.content.ClipData;
 import android.graphics.Color;
 import android.widget.*;
-import android.text.*;
+import android.text.TextWatcher;
+import android.text.Editable;
 import org.json.*;
 
 public class MainActivity extends Activity {
@@ -85,6 +90,7 @@ public class MainActivity extends Activity {
 
         message.addTextChangedListener(
             new TextWatcher() {
+
                 public void beforeTextChanged(
                     CharSequence s, int a,
                     int c, int f) {}
@@ -92,6 +98,7 @@ public class MainActivity extends Activity {
                 public void onTextChanged(
                     CharSequence s, int a,
                     int b, int c) {
+
                     prefs.edit().putString(
                         "draft", s.toString()).apply();
                 }
