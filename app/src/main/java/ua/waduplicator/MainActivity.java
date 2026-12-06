@@ -7,14 +7,11 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.ClipboardManager;
 import android.content.ClipData;
-import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.widget.*;
 import android.text.TextWatcher;
 import android.text.Editable;
-import android.view.View;
-import android.view.WindowInsets;
-import android.graphics.drawable.GradientDrawable;
 
 public class MainActivity extends Activity {
 
@@ -71,7 +68,7 @@ public class MainActivity extends Activity {
         layout.addView(title);
 
         TextView version = new TextView(this);
-        version.setText("Версия 2.2");
+        version.setText("Версия 2.3");
         version.setTextSize(14);
         version.setTextColor(Color.GRAY);
         version.setPadding(0, 0, 0, dp(18));
@@ -160,8 +157,10 @@ public class MainActivity extends Activity {
             toast("Текст скопирован");
         });
 
-        addButton("Очистить текст", () ->
-            message.setText(""));
+        addButton("Очистить текст", () -> {
+            message.setText("");
+            LargeWidget.refresh(this);
+        });
 
         addButton(
             dark ? "Светлая тема" : "Тёмная тема",
@@ -186,6 +185,14 @@ public class MainActivity extends Activity {
         layout.addView(footer);
 
         setContentView(scroll);
+
+        LargeWidget.refresh(this);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        LargeWidget.refresh(this);
     }
 
     private void addButton(
