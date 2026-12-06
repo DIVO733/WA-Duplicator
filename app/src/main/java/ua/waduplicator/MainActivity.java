@@ -68,7 +68,7 @@ public class MainActivity extends Activity {
         layout.addView(title);
 
         TextView version = new TextView(this);
-        version.setText("Версия 2.3");
+        version.setText("Версия 2.4");
         version.setTextSize(14);
         version.setTextColor(Color.GRAY);
         version.setPadding(0, 0, 0, dp(18));
@@ -159,7 +159,6 @@ public class MainActivity extends Activity {
 
         addButton("Очистить текст", () -> {
             message.setText("");
-            LargeWidget.refresh(this);
         });
 
         addButton(
@@ -185,14 +184,6 @@ public class MainActivity extends Activity {
         layout.addView(footer);
 
         setContentView(scroll);
-
-        LargeWidget.refresh(this);
-    }
-
-    @Override
-    protected void onPause() {
-        super.onPause();
-        LargeWidget.refresh(this);
     }
 
     private void addButton(
