@@ -21,8 +21,6 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.MimeTypeMap;
 import android.widget.*;
@@ -51,7 +49,11 @@ public class MainActivity extends Activity {
     private EditText message;
     private LinearLayout screen, attachmentsPanel;
     private TextView pairHint, sendHint;
-    private Button sendButton;
+    private Button sendButton, pairButton;
+    private static volatile String stage="before onCreate";
+    private static boolean crashHandlerInstalled=false;
+    private static final String CRASH_KEY="last_launch_failure";
+    private static final String CRASH_PENDING="diagnostic_pending_251";
     private final ArrayList<Attachment> attachments = new ArrayList<>();
     private final ArrayList<Pair> pairs = new ArrayList<>();
     private int activePair = -1;
@@ -104,17 +106,75 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         prefs=getSharedPreferences("settings",MODE_PRIVATE);
-        dark=prefs.getBoolean("dark",true);
-        loadPairs();
-        restoreAttachments(state);
-        if(state!=null)pickerMime=state.getString("picker_mime","*/*");
-        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        if(Build.VERSION.SDK_INT>=30)getWindow().setDecorFitsSystemWindows(false);
-        buildScreen();
-        if(state==null || !state.getBoolean("launch_consumed",false)) receiveShare(getIntent());
+        installCrashHandler(getApplicationContext());
+        try{
+            if(Boolean.TRUE.equals(prefs.getAll().get(CRASH_PENDING))){showErrorScreen();return;}
+            stage="settings";
+            Object previousTheme=prefs.getAll().get("dark");
+            dark=!(previousTheme instanceof Boolean)||Boolean.TRUE.equals(previousTheme);
+            loadPairs();
+            if(state!=null)pickerMime=state.getString("picker_mime","*/*");
+            getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            stage="main screen";
+            buildScreen();
+            stage="restore attachments";
+            try{restoreAttachments(state);renderAttachments();}
+            catch(RuntimeException|LinkageError e){recordFailure("restore attachments",e);toast("Не удалось восстановить вложения. Выберите файлы заново.");}
+            stage="incoming intent";
+            if(state==null || !state.getBoolean("launch_consumed",false)) receiveShare(getIntent());
+            stage="ready";
+        }catch(RuntimeException|LinkageError error){
+            recordFailure(stage,error);showErrorScreen();
+        }
+    }
+    private static synchronized void installCrashHandler(Context context){
+        if(crashHandlerInstalled)return;
+        crashHandlerInstalled=true;
+        final Thread.UncaughtExceptionHandler previous=Thread.getDefaultUncaughtExceptionHandler();
+        final SharedPreferences local=context.getSharedPreferences("settings",Context.MODE_PRIVATE);
+        Thread.setDefaultUncaughtExceptionHandler((thread,error)->{
+            try{local.edit().putString(CRASH_KEY,failureInfo(stage,error)).putBoolean(CRASH_PENDING,true).commit();}
+            catch(Exception ignored){}
+            if(previous!=null)previous.uncaughtException(thread,error);
+        });
+    }
+    private static String failureInfo(String where,Throwable error){
+        StringBuilder b=new StringBuilder("WA Duplicator 2.5.1\nAndroid API ").append(Build.VERSION.SDK_INT)
+            .append("\nЭтап: ").append(where).append("\n").append(error.getClass().getName());
+        Throwable cause=error;
+        for(int j=0;cause!=null&&j<3;j++,cause=cause.getCause()){
+            if(j>0)b.append("\nПричина: ").append(cause.getClass().getName());
+            StackTraceElement[] frames=cause.getStackTrace();
+            for(int i=0;i<Math.min(10,frames.length);i++)b.append("\n").append(frames[i]);
+        }
+        return b.toString();
+    }
+    private void recordFailure(String where,Throwable error){
+        android.util.Log.e("WADuplicator",where,error);
+        try{prefs.edit().putString(CRASH_KEY,failureInfo(where,error)).commit();}catch(Exception ignored){}
+    }
+    private void copyDiagnostic(){
+        String info=safeString(CRASH_KEY,"Нет записанных сбоев.");
+        ClipboardManager clipboard=(ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
+        if(clipboard!=null)clipboard.setPrimaryClip(ClipData.newPlainText("WA Duplicator diagnostic",info));
+        toast("Диагностика скопирована");
+    }
+    private String safeString(String key,String fallback){
+        try{return prefs.getString(key,fallback);}catch(ClassCastException e){return fallback;}
+    }
+    private void showErrorScreen(){
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20),dp(48),dp(20),dp(32));scroll.addView(box);
+        TextView title=new TextView(this);title.setText("WA Duplicator — ошибка запуска");title.setTextSize(24);box.addView(title);
+        TextView info=new TextView(this);info.setText(safeString(CRASH_KEY,"Неизвестная ошибка."));info.setTextIsSelectable(true);box.addView(info);
+        Button copy=new Button(this);copy.setText("Копировать диагностику");copy.setOnClickListener(v->copyDiagnostic());box.addView(copy);
+        Button retry=new Button(this);retry.setText("Повторить запуск");retry.setOnClickListener(v->{prefs.edit().remove(CRASH_PENDING).commit();recreate();});box.addView(retry);
+        setContentView(scroll);
     }
     @Override protected void onNewIntent(Intent intent){
         super.onNewIntent(intent);
+        if(Boolean.TRUE.equals(prefs.getAll().get(CRASH_PENDING))||message==null){toast("Сначала восстановите запуск приложения");return;}
         receiveShare(intent);
     }
     @Override protected void onSaveInstanceState(Bundle out){
@@ -128,60 +188,25 @@ public class MainActivity extends Activity {
     private void buildScreen(){
         bg=dark?0xff101918:0xfff3f7f5;fg=dark?0xffeef9f6:0xff142822;
         card=dark?0xff202f2d:0xffe3efe9;muted=dark?0xffa4bdb4:0xff526a61;
-        screen=column();screen.setBackgroundColor(bg);screen.setPadding(dp(18),dp(12),dp(18),dp(12));
-        if(Build.VERSION.SDK_INT>=30){
-            screen.setOnApplyWindowInsetsListener((v,insets)->{
-                android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
-                android.graphics.Insets ime=insets.getInsets(WindowInsets.Type.ime());
-                v.setPadding(dp(18)+bars.left,dp(12)+bars.top,dp(18)+bars.right,dp(12)+Math.max(bars.bottom,ime.bottom));
-                return insets;
-            });
-            WindowInsetsController c=getWindow().getInsetsController();
-            if(c!=null){
-                int flags=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                c.setSystemBarsAppearance(dark?0:flags,flags);
-            }
-        }else{
-            int flags=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            getWindow().getDecorView().setSystemUiVisibility(dark?0:flags);
-        }
-        getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);
-
+        // Use the same simple native ScrollView layout as the working 2.4 release.
+        // No custom edge-to-edge controllers or spinner adapters during startup.
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(bg);
+        screen=column();screen.setBackgroundColor(bg);screen.setPadding(dp(18),dp(48),dp(18),dp(32));
+        scroll.addView(screen);
         LinearLayout header=line();TextView name=text("WA Duplicator",27,dark?BRIGHT:0xff08785d);
         name.setTypeface(null,Typeface.BOLD);header.addView(name,new LinearLayout.LayoutParams(0,-2,1));
         Button theme=button(dark?"☀":"☾",()->{dark=!dark;prefs.edit().putBoolean("dark",dark).apply();buildScreen();},false);
         theme.setContentDescription(dark?"Светлая тема":"Тёмная тема");header.addView(theme,new LinearLayout.LayoutParams(dp(48),dp(48)));
         screen.addView(header,wrap());
-        addText(screen,"2.5 MULTIMEDIA",13,muted);gap(screen,10);
-
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);
-        LinearLayout body=column();body.setFocusableInTouchMode(true);
-        scroll.addView(body,new ScrollView.LayoutParams(-1,-2));
-        screen.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        addText(screen,"2.5.1 MULTIMEDIA",13,muted);gap(screen,12);
+        getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);
+        LinearLayout body=column();body.setFocusableInTouchMode(true);screen.addView(body,wrap());
+        sendButton=null;sendHint=null;pairButton=null;pairHint=null;attachmentsPanel=null;
 
         TextView groupsTitle=text("Пары групп",16,fg);groupsTitle.setTypeface(null,Typeface.BOLD);body.addView(groupsTitle);
         gap(body,4);
-        Spinner spinner=new Spinner(this);
-        ArrayList<String> labels=new ArrayList<>();labels.add("Без сохранённой пары");
-        for(Pair p:pairs)labels.add(p.label());
-        ArrayAdapter<String> adapter=new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,labels){
-            @Override public View getView(int position,View convert,android.view.ViewGroup parent){
-                View v=super.getView(position,convert,parent);
-                if(v instanceof TextView)((TextView)v).setTextColor(fg);return v;
-            }
-            @Override public View getDropDownView(int position,View convert,android.view.ViewGroup parent){
-                View v=super.getDropDownView(position,convert,parent);
-                v.setBackgroundColor(bg);if(v instanceof TextView)((TextView)v).setTextColor(fg);return v;
-            }
-        };
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);spinner.setSelection(Math.max(0,activePair+1));spinner.setBackground(rounded(card,12));
-        spinner.setPadding(dp(10),dp(7),dp(8),dp(7));body.addView(spinner,new LinearLayout.LayoutParams(-1,dp(48)));
+        pairButton=button(pairLabel(),this::choosePair,false);body.addView(pairButton,wrap());
         pairHint=text("",12,muted);body.addView(pairHint,wrap());updatePairHint();
-        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            public void onItemSelected(AdapterView<?> p,View v,int position,long id){activePair=position-1;prefs.edit().putInt("active_pair",activePair).apply();updatePairHint();}
-            public void onNothingSelected(AdapterView<?> p){}
-        });
         buttonRow(body,"Добавить пару",()->pairDialog(-1),"Изменить / удалить",()->{
             if(activePair<0||activePair>=pairs.size()){toast("Выберите сохранённую пару");return;}
             int selected=activePair;
@@ -195,7 +220,7 @@ public class MainActivity extends Activity {
 
         TextView draftTitle=text("Сообщение или подпись",16,fg);draftTitle.setTypeface(null,Typeface.BOLD);body.addView(draftTitle);
         gap(body,6);
-        message=edit("Введите сообщение…",prefs.getString("draft",""),4);
+        message=edit("Введите сообщение…",safeString("draft",""),4);
         message.setMaxLines(9);body.addView(message,wrap());
         message.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int a,int c,int f){}
@@ -208,26 +233,37 @@ public class MainActivity extends Activity {
         TextView attachTitle=text("Вложения",16,fg);attachTitle.setTypeface(null,Typeface.BOLD);body.addView(attachTitle);
         buttonRow(body,"Фото / GIF",()->pick("image/*"),"Видео",()->pick("video/*"));
         addButton(body,"📎  Выбрать файлы",()->pick("*/*"),false);
+        sendButton=button("Отправить в WhatsApp",()->send(WA),true);
+        LinearLayout.LayoutParams sendLayout=wrap();sendLayout.topMargin=dp(10);body.addView(sendButton,sendLayout);
+        sendHint=text("",12,muted);sendHint.setGravity(Gravity.CENTER);
+        sendHint.setPadding(0,dp(6),0,0);body.addView(sendHint,wrap());
         attachmentsPanel=column();body.addView(attachmentsPanel,wrap());
-        renderAttachments();
-        gap(body,12);
-        addButton(body,"О приложении",()->new AlertDialog.Builder(this).setTitle("WA Duplicator 2.5")
+        renderAttachments();gap(body,12);
+        addButton(body,"О приложении",()->new AlertDialog.Builder(this).setTitle("WA Duplicator 2.5.1")
             .setMessage("Разработчик: Dibo\n2026\n\nТекст, фото, GIF, видео, документы.\nПриложение не читает чаты и не отправляет файлы самостоятельно. Получателей и отправку подтверждаете в WhatsApp. Доступ только к выбранным файлам, без общего разрешения на память.").setPositiveButton("OK",null).show(),false);
         gap(body,10);
         addText(body,"Черновик текста сохраняется автоматически. Выбранные через системный проводник файлы могут сохраняться в черновике, если Android разрешил постоянный доступ.",12,muted);
         gap(body,6);
 
-        sendButton=button("Открыть WhatsApp",()->send(WA),true);
-        LinearLayout.LayoutParams sendLayout=wrap();sendLayout.topMargin=dp(8);screen.addView(sendButton,sendLayout);
-        sendHint=text("",12,muted);
-        sendHint.setGravity(Gravity.CENTER);sendHint.setPadding(0,dp(6),0,0);screen.addView(sendHint,wrap());
+        if(!safeString(CRASH_KEY,"").isEmpty())addButton(body,"Диагностика последнего сбоя",()->new AlertDialog.Builder(this)
+            .setTitle("Диагностика").setMessage(safeString(CRASH_KEY,"Нет записи")).setNegativeButton("Закрыть",null)
+            .setPositiveButton("Копировать",(d,w)->copyDiagnostic()).show(),false);
         updateSendLabel();
-        setContentView(screen);
+        setContentView(scroll);
         body.requestFocus();
-        if(Build.VERSION.SDK_INT>=30)screen.requestApplyInsets();
     }
-
+    private String pairLabel(){
+        return activePair>=0&&activePair<pairs.size()?pairs.get(activePair).label()+"  ▾":"Выбрать пару групп  ▾";
+    }
+    private void choosePair(){
+        ArrayList<String> names=new ArrayList<>();
+        names.add("Без сохранённой пары");for(Pair p:pairs)names.add(p.label());
+        new AlertDialog.Builder(this).setTitle("Пара групп").setItems(names.toArray(new String[0]),(d,i)->{
+            activePair=i-1;prefs.edit().putInt("active_pair",activePair).apply();updatePairHint();
+        }).setNegativeButton("Отмена",null).show();
+    }
     private void updatePairHint(){
+        if(pairButton!=null)pairButton.setText(pairLabel());
         if(pairHint==null)return;
         if(activePair>=0&&activePair<pairs.size()){
             Pair p=pairs.get(activePair);pairHint.setText("В WhatsApp выберите обе группы: «"+p.first+"» и «"+p.second+"».");
@@ -236,13 +272,13 @@ public class MainActivity extends Activity {
     private void loadPairs(){
         pairs.clear();
         try{
-            JSONArray array=new JSONArray(prefs.getString("pairs_json","[]"));
+            JSONArray array=new JSONArray(safeString("pairs_json","[]"));
             for(int i=0;i<array.length()&&pairs.size()<MAX_PAIRS;i++){
                 JSONObject p=array.getJSONObject(i);String a=p.optString("first").trim(),b=p.optString("second").trim();
                 if(!a.isEmpty()&&!b.isEmpty()&&!a.equalsIgnoreCase(b))pairs.add(new Pair(a,b));
             }
         }catch(Exception ignored){}
-        activePair=prefs.getInt("active_pair",-1);
+        try{activePair=prefs.getInt("active_pair",-1);}catch(ClassCastException e){activePair=-1;}
         if(activePair<0||activePair>=pairs.size())activePair=-1;
     }
     private void savePairs(){
@@ -359,7 +395,7 @@ public class MainActivity extends Activity {
     }
     private void restoreAttachments(Bundle state){
         Set<String> persistent=persistedReadUris();LinkedHashSet<String> uris=new LinkedHashSet<>();
-        try{JSONArray stored=new JSONArray(prefs.getString("attachments_json","[]"));for(int i=0;i<stored.length();i++){
+        try{JSONArray stored=new JSONArray(safeString("attachments_json","[]"));for(int i=0;i<stored.length();i++){
             String path=stored.getString(i);if(persistent.contains(path))uris.add(path);
         }}catch(Exception ignored){}
         if(state!=null){
